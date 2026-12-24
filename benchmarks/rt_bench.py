@@ -41,6 +41,7 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -798,6 +799,7 @@ def main() -> int:
         specs = [s for idx, s in enumerate(specs) if idx % args.num_shards == args.shard_index]
 
     rows_path = out_root / "rows.jsonl"
+    failed_keys = set()
     existing_keys: set[tuple[str, str]] = set()
     rows: list[dict[str, Any]] = []
     if rows_path.is_file():
@@ -805,7 +807,10 @@ def main() -> int:
             if line.strip():
                 r = json.loads(line)
                 key = (r["case_id"], r["mode"])
-                if str(r.get("status", "")).startswith("error_rc_") or key in existing_keys:
+                if str(r.get("status", "")).startswith("error_rc_"):
+                    failed_keys.add(key)
+                    continue
+                if key in existing_keys:
                     continue
                 rows.append(r)
                 existing_keys.add(key)
@@ -823,8 +828,26 @@ def main() -> int:
         if (spec.case_id, mode) not in existing_keys
     ]
 
+    # Validate the whole plan before any worker moves an attempt or starts a child.
+    if len({(spec.case_id, mode) for _, spec, mode in jobs}) != len(jobs):
+        parser.error("Duplicate RT-Bench jobs. Check --suite, --seeds and --modes.")
+    for _, spec, mode in jobs:
+        folder = out_root / spec.scenario / spec.case_id / mode
+        if not mode.isidentifier() or folder.resolve() != folder:
+            parser.error(f"Unexpected episode path: {folder}")
+        if folder.exists():
+            if not folder.is_dir():
+                parser.error(f"Expected an episode directory: {folder}")
+            if (spec.case_id, mode) not in failed_keys and any(folder.iterdir()):
+                parser.error(f"Unrecorded episode at {folder}. Preserve it and use a fresh --out.")
+
     def _run_job(item: tuple[int, ScenarioSpec, str]) -> dict[str, Any]:
         _idx, spec, mode = item
+        folder = out_root / spec.scenario / spec.case_id / mode
+        if (spec.case_id, mode) in failed_keys and folder.exists():
+            # LiberoToolkit appends native actions, but a retry starts at step zero.
+            archive = Path(tempfile.mkdtemp(prefix=".failed-", dir=folder.parent))
+            folder.rename(archive / mode)
         payload = json.dumps({"spec": asdict(spec), "mode": mode})
         cmd = [
             sys.executable,

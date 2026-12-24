@@ -55,6 +55,7 @@ def close_cycles(actions):
 
 def audit(root: Path) -> list[dict]:
     by_id = {}
+    pending = set()
     for line in (root / "rows.jsonl").read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -65,21 +66,29 @@ def audit(root: Path) -> list[dict]:
             raise ValueError(f"Unexpected scenario or mode: {key}")
         if not name or not name.replace("_", "").isalnum() or key in by_id:
             raise ValueError(f"Invalid or duplicate case: {key}")
+        if str(row.get("status", "")).startswith("error_rc_"):
+            pending.add(key)
+            continue
         folder = root / scene / name / mode
         episode = json.loads((folder / "rt_result.json").read_text(encoding="utf-8"))
         if row != episode or row["status"] != "completed" or not isinstance(row["solved"], bool):
             raise ValueError(f"Incomplete run or inconsistent episode: {key}")
         item = {k: row[k] for k in FIELDS}
         item["skydive"] = {"overlap_saved_s_sum": (row.get("skydive") or {}).get("overlap_saved_s_sum")}
-        if scene == "rt_moving_target":
-            if not row["trigger_fired"] or row["moving_total_shift_m"] <= 0:
-                raise ValueError(f"Untriggered intervention: {key}")
+        moving = scene == "rt_moving_target"
+        if moving and (not row["trigger_fired"] or row["moving_total_shift_m"] <= 0):
+            raise ValueError(f"Untriggered intervention: {key}")
+        if moving or key in pending:
             with (folder / "native_actions.jsonl").open(encoding="utf-8") as source:
                 actions = [json.loads(x) for x in source if x.strip()]
             if len(actions) != row["env_steps"]:
                 raise ValueError(f"Incomplete action record: {key}")
-            item["close_cycles"] = close_cycles(actions)
+            if moving:
+                item["close_cycles"] = close_cycles(actions)
+        pending.discard(key)
         by_id[key] = item
+    if pending:
+        raise ValueError(f"Unrecovered subprocess failures: {sorted(pending)}")
     modes = {key[2] for key in by_id}
     if "release" not in modes or len(modes) != 2:
         raise ValueError("Expected one baseline and one Duplex mode")

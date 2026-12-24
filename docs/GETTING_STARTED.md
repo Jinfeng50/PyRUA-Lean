@@ -108,6 +108,14 @@ PYTHONPATH=src python -u benchmarks/rt_bench.py \
 python benchmarks/audit_rt.py runs/rt_bench > runs/rt_audit.jsonl
 ```
 
+After a subprocess failure (`error_rc_*`), rerun the same command with the
+same output directory and settings. The runner skips completed jobs and moves
+each failed attempt to `<scenario>/<case_id>/.failed-*/<mode>` before retrying.
+The audit requires a replacement result for every failed job. Use one writer
+per output directory. If an episode directory contains files but has no entry
+in `rows.jsonl`, the runner stops before launching jobs. Preserve those files
+and choose a fresh `--out`. This does not repair previously mixed action logs.
+
 ### Record a LIBERO-MAX replay
 
 The LIBERO-MAX runner defaults to five cases per event for a smoke test. For a replay, use a **fresh** output directory, supply `CASE_ID` from the manifest and record frames explicitly. Rendering requires FFmpeg.
